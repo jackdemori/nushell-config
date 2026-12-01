@@ -35,7 +35,9 @@ export def "self update" [] {
         let tmp = (^mktemp -d | str trim)
         let result = (with-spinner "downloading and syncing tarball" {||
             do {
-                ^curl -fsSL $url | ^tar -xz -C $tmp
+                # Force POSIX locale so bsdtar doesn't warn `Failed to set default
+                # locale` when no LANG/LC_* is set (same fix as install.sh).
+                ^curl -fsSL $url | with-env { LC_ALL: "C" } { ^tar -xz -C $tmp }
                 let src = (ls $tmp | where type == dir | first | get name)
                 ^rsync -a --delete --exclude=.git --exclude=.claude --exclude=.DS_Store $"($src)/" $"($dir)/"
             } | complete
