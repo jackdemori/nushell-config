@@ -240,7 +240,9 @@ def check-configs [] {
     true
 }
 
-def main [] {
+# --no-reload-hint: skip the "run exec nu" hint (used by `self update`, which
+# reloads the shell itself). Exits 1 if the resulting config fails to load.
+def main [--no-reload-hint] {
     # On a fresh Mac nu hasn't been launched interactively yet, so its config
     # dir (~/Library/Application Support/nushell) doesn't exist and `save`
     # would fail.
@@ -254,8 +256,12 @@ def main [] {
 
     let has_errors = (check-configs)
 
-    if $changed and not $has_errors {
-        print $"\n(ansi dark_gray)run(ansi reset) (ansi cyan)exec nu(ansi reset) (ansi dark_gray)to pick up changes(ansi reset)"
+    if $has_errors { exit 1 }
+
+    if $changed {
+        if not $no_reload_hint {
+            print $"\n(ansi dark_gray)run(ansi reset) (ansi cyan)exec nu(ansi reset) (ansi dark_gray)to pick up changes(ansi reset)"
+        }
         notify-success
     }
 }

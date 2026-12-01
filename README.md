@@ -43,7 +43,7 @@ From nushell:
 self update
 ```
 
-This pulls the latest files (`git pull` if `~/.config/nushell` is a git checkout, otherwise a fresh tarball mirrored over the old one) and re-runs `setup.nu`. Re-running the `curl … | bash` one-liner from any shell does the same, and also installs anything new the installer requires.
+This pulls the latest files (`git pull` if `~/.config/nushell` is a git checkout, otherwise a fresh tarball mirrored over the old one) and re-runs `setup.nu`, then restarts nushell in place so the changes take effect immediately (it skips the restart if the updated config has errors). Re-running the `curl … | bash` one-liner from any shell does the same, and also installs anything new the installer requires.
 
 ## What you get
 
@@ -55,7 +55,7 @@ This pulls the latest files (`git pull` if `~/.config/nushell` is a git checkout
 
 | Command | What it does |
 | --- | --- |
-| `self update` | Update this config and refresh the environment |
+| `self update` | Update this config, refresh the environment, and reload the shell |
 | `reload` | Restart nushell in place to pick up config changes |
 | `brew export [path]` / `brew import [path]` | Save / restore your Homebrew packages as a Brewfile |
 | `git authors` | Per-author commit and line stats for a branch |

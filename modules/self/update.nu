@@ -50,6 +50,18 @@ export def "self update" [] {
         done "synced from tarball"
     }
 
-    # Refresh the auto-generated env block.
-    ^nu ($dir | path join "setup.nu")
+    # Refresh the auto-generated env block. setup.nu exits non-zero if the
+    # updated config fails to load — don't restart into a broken shell then.
+    try {
+        ^nu ($dir | path join "setup.nu") --no-reload-hint
+    } catch {
+        error make { msg: "config has errors — not reloading (fix them, then run `reload`)" }
+    }
+
+    # Replace this shell with a fresh one so the new config takes effect.
+    if $nu.is-interactive {
+        exec nu
+    } else {
+        print "run `exec nu` to pick up changes"
+    }
 }
