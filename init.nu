@@ -13,6 +13,10 @@ use modules/brew *
 use modules/fnm *
 use modules/self *
 
+# Hide the status line below the prompt (command signature hints like "clear {flags}",
+# inline errors, type/preview info).
+$env.config.status_line.enable = false
+
 # Reload this config and all modules in-place (keeps the terminal, replaces the shell process).
 def reload [] { exec nu }
 
