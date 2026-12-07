@@ -230,6 +230,7 @@ def to-rows [] {
                 let contents = ($TYPES | where {|t| $t in $items.type } | each {|t| $LABELS | get $t } | str join " + ")
                 let arch = if $first.arch == "x64" { " (x64)" } else { "" }
                 {
+                    kind: "install"
                     major: $g.major
                     action: $first.action
                     version: $"($first.version | short-version)($arch)"
@@ -254,43 +255,71 @@ def to-rows [] {
     } | flatten
 }
 
+const ICONS = {keep: "✓", remove: "✗", cache: "•"}
+const COLOURS = {keep: green, remove: red, cache: blue}
+
 def show-rows [rows: list] {
     let table = ($rows | each {|r|
-        let keep = ($r.action == "keep")
-        let colour = if $keep { ansi green } else { ansi red }
-        let icon = if $keep { "✓" } else { "✗" }
         let note = if ($r.note | is-empty) { "" } else { $" (ansi dark_gray)\(($r.note)\)(ansi reset)" }
         {
             ".NET": $r.major
-            Version: $"($colour)($icon) ($r.version)(ansi reset)"
+            Version: $"(ansi ($COLOURS | get $r.action))($ICONS | get $r.action) ($r.version)(ansi reset)"
             Contents: $"($r.contents)($note)"
             Size: $r.size
         }
     })
+    let table = if ($rows | all {|r| $r.kind == "cache" }) { $table | reject ".NET" Contents | rename Cache } else { $table }
     print --stderr ($table | table --index false)
 }
 
-# The rows to remove, as picked in an arrow-key menu. Empty when cancelled.
-def pick-rows [rows: list, verb: string, columns: list<string>] {
+# The rows to remove, as picked in an arrow-key menu: every ✗ at once, or any row from a checklist.
+# Empty when cancelled.
+def pick-rows [rows: list, verb: string] {
     if not ((is-terminal --stdin) and (is-terminal --stderr)) {
         error make --unspanned {msg: "Nothing was removed, because there is no terminal to confirm in", help: "Pass --yes to skip the confirmation."}
     }
-    let go = $"($verb) all ✗ and free ($rows.size | math sum)"
-    let go = if ($rows | length) == 1 { $"($verb) and free ($rows.size | math sum)" } else { $go }
+    let removable = ($rows | where action == "remove")
+    let all = if ($rows | length) == 1 { "" } else { " all ✗" }
+    let go = $"($verb)($all) and free ($removable.size | append 0B | math sum)"
     let choose = $"Choose what to ($verb | str lowercase)"
-    let options = if ($rows | length) == 1 { [$go "Cancel"] } else { [$go $choose "Cancel"] }
+    let options = (
+        (if ($removable | is-empty) { [] } else { [$go] })
+        | append (if ($rows | length) == 1 and ($removable | is-not-empty) { [] } else { [$choose] })
+        | append "Cancel"
+    )
     let answer = ($options | input list --no-footer)
-    if $answer == $go { return $rows }
+    if $answer == $go { return $removable }
     if $answer != $choose { return [] }
-    let picked = ($rows | select ...$columns | input list --multi --index $"(ansi dark_gray)Space to select, a for all, Enter to ($verb | str lowercase), Esc to cancel(ansi reset)")
-    $picked | default [] | each {|i| $rows | get $i }
+    let ordered = ([remove cache keep] | each {|a| $rows | where action == $a } | flatten)
+    let picked = ($ordered
+        | each {|r| {version: $"($ICONS | get $r.action) ($r.version)", contents: $r.contents, size: $r.size} }
+        | input list --multi --index $"(ansi dark_gray)Space to select, Enter to ($verb | str lowercase), Esc to cancel(ansi reset)")
+    $picked | default [] | each {|i| $ordered | get $i }
 }
 
 def cancelled [] {
     print --stderr $"(ansi yellow_bold)⚠(ansi reset) Cancelled, nothing was removed."
 }
 
-def delete-rows [rows: list] {
+def delete-rows [all_rows: list] {
+    let rows = ($all_rows | where kind == "install")
+    let caches = ($all_rows | where kind == "cache")
+    if ($rows | is-not-empty) { delete-installs $rows }
+    if ($caches | is-not-empty) { clear-caches $caches }
+    done $"Freed (ansi cyan)($all_rows.size | math sum)(ansi reset)."
+}
+
+def clear-caches [caches: list] {
+    for c in $caches {
+        let r = (with-spinner $"Clearing (ansi cyan)($c.version)(ansi reset)" { ^dotnet nuget locals $c.version --clear | complete })
+        if $r.exit_code != 0 {
+            error make --unspanned {msg: $"Could not clear ($c.version): ($r.stderr | str trim)"}
+        }
+        done $"Cleared (ansi cyan)($c.version)(ansi reset)"
+    }
+}
+
+def delete-installs [rows: list] {
     let root = (dotnet-root)
     let outside = ($rows.paths | flatten | where {|p| not ($p | str starts-with $"($root)/") })
     if ($outside | is-not-empty) {
@@ -334,9 +363,21 @@ def dir-size [path: path] {
     $kb * 1024
 }
 
-def discover-nuget [] {
+# The NuGet caches that hold anything, as rows.
+def cache-rows [] {
     with-spinner "Measuring the NuGet caches" {
-        get-nuget-locations | each {|l| {name: $l.name, size: (dir-size $l.path | into filesize), path: $l.path} }
+        get-nuget-locations | each {|l|
+            {
+                kind: "cache"
+                major: ""
+                action: "cache"
+                version: $l.name
+                contents: "NuGet cache"
+                note: ""
+                size: (dir-size $l.path | into filesize)
+                paths: [$l.path]
+            }
+        } | where size > 0B
     }
 }
 
@@ -366,7 +407,7 @@ def "nu-complete purge version" [] {
 
 # Clean up installed .NET versions, keeping the latest SDK, runtime and packs of each.
 #
-# Shows what stays (✓) and what goes (✗), then lets you remove it all, choose, or cancel.
+# Shows what stays (✓), what goes (✗) and the NuGet caches (•). Then remove every ✗, choose from everything, or cancel.
 @example "Clean up every .NET version, keeping the latest of each" { dotnet purge }
 @example "Clean up .NET 11, keeping its latest" { dotnet purge 11 }
 @example "Clean up .NET 10 and .NET 11" { dotnet purge 10 11 }
@@ -384,26 +425,25 @@ export def "dotnet purge" [
         error make --unspanned {msg: "--all needs a version", help: "For example: dotnet purge 11 --all"}
     }
     let installs = (load-installs $versions $sdk $runtime)
-    if ($installs | is-empty) {
+    let versions_rows = (with-spinner "Finding the latest versions" { make-plan $installs $versions $all | to-rows })
+    let caches = if $yes or $sdk or $runtime or ($versions | is-not-empty) { [] } else { cache-rows }
+    let rows = ($versions_rows | append $caches)
+    if ($rows | is-empty) {
         print --stderr $"(ansi yellow_bold)⚠(ansi reset) No .NET versions are installed."
         return
     }
 
-    let rows = (with-spinner "Finding the latest versions" { make-plan $installs $versions $all | to-rows })
     show-rows $rows
-    let removable = ($rows | where action == "remove")
-    if ($removable | is-empty) {
+    if $yes and ($rows | where action == "remove" | is-empty) {
         done "Already clean."
         return
     }
-    let targets = if $yes { $removable } else { pick-rows $removable "Remove" [version contents size] }
+    let targets = if $yes { $rows | where action == "remove" } else { pick-rows $rows "Remove" }
     if ($targets | is-empty) { cancelled; return }
-
     delete-rows $targets
-    done $"Freed (ansi cyan)($targets.size | math sum)(ansi reset)."
 }
 
-# Show the installed .NET SDKs, runtimes and packs as a table you can filter and sort.
+# Show the installed .NET SDKs, runtimes, packs and the NuGet caches as a table you can filter and sort.
 @example "Every install, largest first" { dotnet purge list | sort-by size --reverse }
 @example "How much space .NET 10 takes" { dotnet purge list 10 | get size | math sum }
 export def "dotnet purge list" [
@@ -415,7 +455,10 @@ export def "dotnet purge list" [
     let shown = if ($versions | is-empty) { $installs } else {
         $versions | each {|v| $installs | in-version $v } | flatten | uniq-by type version arch
     }
-    $TYPES | each {|t| $shown | where type == $t | newest-first } | flatten | select type version arch size
+    let caches = if $sdk or $runtime or ($versions | is-not-empty) { [] } else {
+        cache-rows | each {|c| {type: "nuget", version: $c.version, arch: "", size: $c.size} }
+    }
+    $TYPES | each {|t| $shown | where type == $t | newest-first } | flatten | select --optional type version arch size | append $caches
 }
 
 # Clear the NuGet caches: all of them, or the ones named.
@@ -430,26 +473,13 @@ export def "dotnet purge nuget" [
     if not (dotnet-available) {
         error make --unspanned {msg: "dotnet is not on PATH, so the NuGet caches cannot be cleared"}
     }
-    let found = (discover-nuget | where {|c| ($names | is-empty) or $c.name in $names })
-    if ($found | is-empty) {
-        error make --unspanned {msg: "dotnet did not report any NuGet caches"}
-    }
-
-    let full = ($found | where size > 0B)
-    if ($full | is-empty) {
+    let rows = (cache-rows | where {|c| ($names | is-empty) or $c.version in $names } | update action "remove")
+    if ($rows | is-empty) {
         done "Already clean."
         return
     }
-    print --stderr ($full | each {|c| {Cache: $"(ansi red)✗ ($c.name)(ansi reset)", Size: $c.size} } | table --index false)
-    let targets = if $yes { $full } else { pick-rows $full "Clear" [name size] }
+    show-rows $rows
+    let targets = if $yes { $rows } else { pick-rows $rows "Clear" }
     if ($targets | is-empty) { cancelled; return }
-
-    for t in $targets {
-        let r = (with-spinner $"Clearing (ansi cyan)($t.name)(ansi reset)" { ^dotnet nuget locals $t.name --clear | complete })
-        if $r.exit_code != 0 {
-            error make --unspanned {msg: $"Could not clear ($t.name): ($r.stderr | str trim)"}
-        }
-        done $"Cleared (ansi cyan)($t.name)(ansi reset)"
-    }
-    done $"Freed (ansi cyan)($targets.size | math sum)(ansi reset)."
+    delete-rows $targets
 }
