@@ -9,6 +9,8 @@
 # Requires: dotnet SDK installed on PATH.
 
 use ./completions.nu *
+use ./uninstall.nu *
+use std/assert
 use ../ui [has-command]
 
 # Universal flags every dotnet command accepts — never required in externs.
@@ -215,9 +217,67 @@ const COMMANDS = [
     "dotnet project convert"
 ]
 
+def purge-fixture [] {
+    let root = (mktemp --directory | path expand)
+    for d in [
+        sdk/10.0.404 sdk/10.0.300 sdk/11.0.100
+        shared/Microsoft.NETCore.App/10.0.14 shared/Microsoft.NETCore.App/10.0.15
+        shared/Microsoft.NETCore.App/11.0.0-rc.2.1 shared/Microsoft.NETCore.App/11.0.0-rc.10.1
+        host/fxr/10.0.14 host/fxr/10.0.15 host/fxr/11.0.0-rc.2.1 host/fxr/11.0.0-rc.10.1
+        packs/Microsoft.NETCore.App.Ref/10.0.2 packs/Microsoft.NETCore.App.Ref/10.0.15
+        packs/NETStandard.Library.Ref/2.1.0 packs/NETStandard.Library.Ref/2.0.0
+        templates/10.0.2 templates/10.0.15
+    ] { mkdir ($root | path join $d) }
+    $root
+}
+
+# Runs a purge against a throwaway install and asserts exactly which folders went.
+def check-purge [expected: list<string>, run: closure] {
+    let root = (purge-fixture)
+    let before = (glob $"($root)/**/*" --no-file)
+    with-env {DOTNET_INSTALL_DIR: $root} { cd $root; do $run }
+    let gone = ($before | where {|p| not ($p | path exists) } | path relative-to $root | sort)
+    ^rm -rf $root
+    assert equal $gone ($expected | sort)
+}
+
+def purge-tests [] {
+    const OLD_10_RUNTIME = [shared/Microsoft.NETCore.App/10.0.14 host/fxr/10.0.14]
+    const OLD_10_SDK = [sdk/10.0.300 packs/Microsoft.NETCore.App.Ref/10.0.2 templates/10.0.2]
+    const OLD_11 = [shared/Microsoft.NETCore.App/11.0.0-rc.2.1 host/fxr/11.0.0-rc.2.1]
+    const NEW_11 = [sdk/11.0.100 shared/Microsoft.NETCore.App/11.0.0-rc.10.1 host/fxr/11.0.0-rc.10.1]
+    [
+        {name: "purge 11 leaves .NET 10 alone", run: { check-purge $OLD_11 { dotnet purge 11 -y } }}
+        {name: "purge 10 keeps its latest", run: { check-purge [...$OLD_10_RUNTIME ...$OLD_10_SDK] { dotnet purge 10 -y } }}
+        {name: "purge 10 --runtime", run: { check-purge $OLD_10_RUNTIME { dotnet purge 10 --runtime -y } }}
+        {name: "purge 10.0 --sdk", run: { check-purge $OLD_10_SDK { dotnet purge 10.0 --sdk -y } }}
+        {name: "purge cleans every version", run: { check-purge [...$OLD_10_RUNTIME ...$OLD_10_SDK ...$OLD_11] { dotnet purge -y } }}
+        {name: "purge 10 11", run: { check-purge [...$OLD_10_RUNTIME ...$OLD_10_SDK ...$OLD_11] { dotnet purge 10 11 -y } }}
+        {name: "purge 11 --all", run: { check-purge [...$OLD_11 ...$NEW_11] { dotnet purge 11 --all -y } }}
+        {name: "purge exact version", run: { check-purge $OLD_10_RUNTIME { dotnet purge 10.0.14 -y } }}
+        {name: "purge --all needs a version", run: { check-purge [] { assert error { dotnet purge --all -y } } }}
+        {name: "purge refuses a version not installed", run: { check-purge [] { assert error { dotnet purge 11 9 -y } } }}
+        {name: "purge refuses a word", run: { check-purge [] { assert error { dotnet purge remove -y } } }}
+    ] | each {|t|
+        try {
+            do $t.run
+            print $"(ansi green_bold)✓(ansi reset) ($t.name)"
+            {ok: true}
+        } catch {|e|
+            print $"(ansi red_bold)✗(ansi reset) ($t.name): ($e.rendered)"
+            {ok: false}
+        }
+    }
+}
+
 def main [] {
+    print $"(ansi default_dimmed)Purge(ansi reset)"
+    let purge_results = (purge-tests)
+    print ""
+
     if not (has-command dotnet) {
         print $"(ansi yellow_bold)⚠(ansi reset)  dotnet not on PATH; skipping coverage tests"
+        if ($purge_results | any {|r| not $r.ok }) { exit 1 }
         return
     }
 
@@ -246,8 +306,9 @@ def main [] {
         }
     }
 
-    let total = (($cov_results | length) + ($disc_results | length))
-    let failed_count = (($cov_results | append $disc_results) | where ok == false | length)
+    let results = ($purge_results | append $cov_results | append $disc_results)
+    let total = ($results | length)
+    let failed_count = ($results | where ok == false | length)
     print ""
     if $failed_count == 0 {
         print $"(ansi green_bold)All ($total) tests passed(ansi reset)"

@@ -37,7 +37,7 @@ def "nu-complete dotnet subcommands" [] {
         {value: "package",       description: "Search, add, remove, or list package references"}
         {value: "project",       description: "Convert file-based programs to project-based programs"}
         {value: "publish",       description: "Publish a .NET project for deployment"}
-        {value: "purge",         description: "Inspect or uninstall stale .NET SDKs and runtimes (custom)"}
+        {value: "purge",         description: "Clean up old .NET versions, keeping the latest of each (custom)"}
         {value: "reference",     description: "Add, remove, or list project-to-project references"}
         {value: "restore",       description: "Restore dependencies specified in a .NET project"}
         {value: "run",           description: "Build and run a .NET project"}
