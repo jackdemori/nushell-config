@@ -62,7 +62,7 @@ This pulls the latest files (`git pull` if `~/.config/nushell` is a git checkout
 | `git history [n]` / `git histogram [n]` | Recent commits as a table / commit counts per author |
 | `git diff-copy [base] [target]` | Copy a diff between two refs to the clipboard |
 | `git clear [--ignore …]` | Delete local branches except main, the current one, and any you list |
-| `dotnet purge [versions…]` | Clean up .NET, keeping the latest of each version: `dotnet purge`, `dotnet purge 11`, `dotnet purge 10 11` |
+| `dotnet purge [versions…]` | Clean up .NET, with its Homebrew casks, keeping the latest of each version: `dotnet purge`, `dotnet purge 11`, `dotnet purge 10 11` |
 | `dotnet purge list` / `dotnet purge nuget` | Show what is installed / clear the NuGet caches |
 | `notify "Title" [msg]` / `notify "Title" { cmd }` | Native macOS notification; the block form times a command and reports how it went |
 | `notify list` / `notify cancel` | Manage pending notifications |

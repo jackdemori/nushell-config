@@ -253,6 +253,31 @@ def check-purge [expected: list<string>, run: closure] {
     assert equal $gone ($expected | sort)
 }
 
+# Runs a purge with stand-ins for brew and pkgutil, and asserts the calls that change anything.
+def check-casks [expected: list<string>, run: closure] {
+    let root = (purge-fixture)
+    let outside = (mktemp --directory | path expand)
+    let room = ($outside | path join Caskroom)
+    for d in [
+        "dotnet-sdk10/10.0.404,10.0.15" "dotnet-sdk10-0-400/10.0.404,10.0.15" "dotnet-sdk10-0-300/10.0.300,10.0.14"
+        "dotnet-sdk10-0-200/10.0.204,10.0.8" "dotnet-sdk11-preview/11.0.100-rc.3.1,11.0.0-rc.3.1" "dotnet-sdk/9.0.1" "other/1.0.0"
+    ] { mkdir ($room | path join $d) }
+    let bin = ($outside | path join bin)
+    let log = ($outside | path join log)
+    mkdir $bin
+    "" | save $log
+    let receipt = {|name| $"com.microsoft.dotnet.($name).component.osx.arm64" }
+    let listed = ([dev.10.0.204 dev.10.0.300 dev.10.0.404 dev.11.0.100-rc.3.1 sharedhost] | each $receipt | str join "\n")
+    $"#!/bin/sh\nif [ \"$1\" = --pkgs ]; then echo '($listed)'; else echo \"pkgutil $*\" >> '($log)'; fi\n" | save ($bin | path join pkgutil)
+    $"#!/bin/sh\necho \"brew $*\" >> '($log)'\n" | save ($bin | path join brew)
+    ^chmod +x ($bin | path join pkgutil) ($bin | path join brew)
+    with-env {DOTNET_INSTALL_DIR: $root, DOTNET_CASKROOM: $room, PATH: ($env.PATH | prepend $bin)} { cd $root; do $run }
+    let calls = (open --raw $log | lines | where {|l| $l | is-not-empty }
+        | str replace --all "com.microsoft.dotnet." "" | str replace --all ".component.osx.arm64" "")
+    ^rm -rf $root $outside
+    assert equal $calls $expected
+}
+
 def purge-tests [] {
     const OLD_10_RUNTIME = [shared/Microsoft.NETCore.App/10.0.14 host/fxr/10.0.14]
     const OLD_10_SDK = [sdk/10.0.300 packs/Microsoft.NETCore.App.Ref/10.0.2 templates/10.0.2]
@@ -269,6 +294,19 @@ def purge-tests [] {
         {name: "purge exact version", run: { check-purge $OLD_10_RUNTIME { dotnet purge 10.0.14 -y } }}
         {name: "purge --all needs a version", run: { check-purge [] { assert error { dotnet purge --all -y } } }}
         {name: "purge refuses a version not installed", run: { check-purge [] { assert error { dotnet purge 11 9 -y } } }}
+        {name: "purge uninstalls the casks of removed SDKs", run: { check-casks [
+            "pkgutil --forget dev.10.0.204" "pkgutil --forget dev.10.0.300" "pkgutil --forget dev.11.0.100-rc.3.1"
+            "brew uninstall --cask dotnet-sdk11-preview dotnet-sdk10-0-300 dotnet-sdk10-0-200"
+        ] { dotnet purge -y } }}
+        {name: "purge 11 leaves the .NET 10 casks alone", run: { check-casks [
+            "pkgutil --forget dev.10.0.204" "pkgutil --forget dev.11.0.100-rc.3.1"
+            "brew uninstall --cask dotnet-sdk11-preview"
+        ] { dotnet purge 11 -y } }}
+        {name: "purge 10 --all uninstalls every .NET 10 cask", run: { check-casks [
+            "pkgutil --forget dev.10.0.204" "pkgutil --forget dev.10.0.300" "pkgutil --forget dev.10.0.404" "pkgutil --forget dev.11.0.100-rc.3.1"
+            "brew uninstall --cask dotnet-sdk10 dotnet-sdk10-0-400 dotnet-sdk10-0-300 dotnet-sdk10-0-200"
+        ] { dotnet purge 10 --all -y } }}
+        {name: "purge --runtime leaves every cask alone", run: { check-casks [] { dotnet purge --runtime -y } }}
         {name: "purge refuses a word", run: { check-purge [] { assert error { dotnet purge remove -y } } }}
     ] | each {|t|
         try {

@@ -1,5 +1,5 @@
 # Lists and removes installed .NET SDKs, runtimes and packs under
-# /usr/local/share/dotnet on macOS, and clears the NuGet caches.
+# /usr/local/share/dotnet on macOS, with their Homebrew casks, and clears the NuGet caches.
 
 use ../ui [done with-spinner has-command]
 
@@ -112,6 +112,89 @@ def discover-installs [] {
         )
         $sdks | append $runtimes | append $packs
     } | flatten
+}
+
+# ─── Homebrew casks ────────────────────────────────────────────────────────
+
+# Casks install to the default root only, so another DOTNET_INSTALL_DIR has none unless it names its own Caskroom.
+def caskroom [] {
+    if $env.DOTNET_CASKROOM? != null { return $env.DOTNET_CASKROOM }
+    if $env.DOTNET_INSTALL_DIR? != null { return null }
+    [/opt/homebrew/Caskroom /usr/local/Caskroom] | where {|d| $d | path exists } | get --optional 0
+}
+
+# The versioned SDK casks (dotnet-sdk10, dotnet-sdk10-0-400) as {name, version, parsed, size, paths}.
+def discover-casks [] {
+    let room = (caskroom)
+    if $room == null or not (has-command brew) { return [] }
+    ls $room | where {|e| $e.type == "dir" and ($e.name | path basename) =~ '^dotnet-sdk\d' } | each {|e|
+        ls $e.name | where type == "dir" | each {|v|
+            let version = ($v.name | path basename | split row "," | first)
+            let parsed = (parse-version $version)
+            if $parsed == null { null } else {
+                {name: ($e.name | path basename), version: $version, parsed: $parsed, size: (dir-size $v.name | into filesize), paths: [$v.name]}
+            }
+        } | compact
+    } | flatten
+}
+
+# Gives each SDK row the casks that installed it, so they go together.
+def attach-casks [casks: list] {
+    $in | each {|r|
+        let own = if $r.contents !~ 'SDK' or $r.version =~ 'x64' { [] } else { $casks | where version == $r.parsed.raw }
+        $r | insert casks ($own | each {|c| $c.name }) | update size ($r.size + ($own | each {|c| $c.size } | append 0B | math sum))
+    }
+}
+
+# Rows for the casks whose SDK is no longer on disk.
+def stale-cask-rows [casks: list, versions: list<string>] {
+    let sdks = (discover-installs | where type == "sdk" | each {|i| $i.version })
+    let stale = ($casks | where {|c| $c.version not-in $sdks })
+    let shown = if ($versions | is-empty) { $stale } else {
+        $versions | each {|v| $stale | in-version $v } | flatten | uniq
+    }
+    $shown | each {|c|
+        {
+            kind: "cask"
+            major: $c.parsed.major
+            action: "remove"
+            version: ($c.version | short-version)
+            parsed: $c.parsed
+            contents: $"Homebrew ($c.name)"
+            note: ""
+            size: $c.size
+            paths: $c.paths
+            casks: [$c.name]
+        }
+    }
+}
+
+# Uninstalls casks after their files are gone. Homebrew deletes every file on a package's receipt, and SDKs of one
+# .NET version share files (dnx, sdk-manifests), so the receipts are forgotten first. Never zap: it deletes the
+# dotnet host, ~/.dotnet and ~/.nuget.
+def remove-casks [names: list<string>] {
+    let on_disk = (discover-installs | each {|i| $i.version } | uniq)
+    let receipts = (^pkgutil --pkgs | lines
+        | parse --regex '^(?P<id>com\.microsoft\.dotnet\..+?\.(?P<version>\d+\.\d+\.\d+(?:-.+)?)\.component\.osx\.\w+)$'
+        | where {|r| $r.version not-in $on_disk } | get id)
+    let elevate = (needs-sudo)
+    let failed = (with-spinner "Forgetting old package receipts" {
+        $receipts | each {|id|
+            let r = if $elevate { ^sudo --non-interactive pkgutil --forget $id | complete } else { ^pkgutil --forget $id | complete }
+            if $r.exit_code != 0 { $id } else { null }
+        } | compact
+    })
+    if ($failed | is-not-empty) {
+        error make --unspanned {msg: $"Homebrew was left alone, because these receipts could not be forgotten: ($failed | str join ', ')"}
+    }
+    let label = ($names | str join ", ")
+    let r = (with-spinner $"Uninstalling (ansi cyan)($label)(ansi reset) from Homebrew" {
+        with-env {HOMEBREW_NO_AUTO_UPDATE: "1", HOMEBREW_NO_AUTOREMOVE: "1"} { ^brew uninstall --cask ...$names | complete }
+    })
+    if $r.exit_code != 0 {
+        error make --unspanned {msg: $"Could not uninstall ($label) from Homebrew: ($r.stderr | str trim)"}
+    }
+    done $"Uninstalled (ansi cyan)($label)(ansi reset) from Homebrew"
 }
 
 # ─── global.json detection ─────────────────────────────────────────────────
@@ -304,7 +387,12 @@ def cancelled [] {
 def delete-rows [all_rows: list] {
     let rows = ($all_rows | where kind == "install")
     let caches = ($all_rows | where kind == "cache")
+    let casks = ($all_rows | each {|r| $r.casks? | default [] } | flatten | uniq)
+    if (($rows | is-not-empty) or ($casks | is-not-empty)) and (needs-sudo) {
+        ^sudo --validate --prompt "🔒 Password to remove .NET files: "
+    }
     if ($rows | is-not-empty) { delete-installs $rows }
+    if ($casks | is-not-empty) { remove-casks $casks }
     if ($caches | is-not-empty) { clear-caches $caches }
     done $"Freed (ansi cyan)($all_rows.size | math sum)(ansi reset)."
 }
@@ -319,14 +407,17 @@ def clear-caches [caches: list] {
     }
 }
 
+def needs-sudo [] {
+    (ls --long --directory (dotnet-root) | first | get user) != (^whoami | str trim)
+}
+
 def delete-installs [rows: list] {
     let root = (dotnet-root)
     let outside = ($rows.paths | flatten | where {|p| not ($p | str starts-with $"($root)/") })
     if ($outside | is-not-empty) {
         error make --unspanned {msg: $"Refusing to delete paths outside ($root): ($outside | str join ', ')"}
     }
-    let elevate = ((ls --long --directory $root | first | get user) != (^whoami | str trim))
-    if $elevate { ^sudo --validate --prompt "🔒 Password to remove .NET files: " }
+    let elevate = (needs-sudo)
 
     let total = ($rows | length)
     for it in ($rows | enumerate) {
@@ -407,7 +498,7 @@ def "nu-complete purge version" [] {
 
 # Clean up installed .NET versions, keeping the latest SDK, runtime and packs of each.
 #
-# Shows what stays (✓), what goes (✗) and the NuGet caches (•). Then remove the old versions, choose from everything, or cancel.
+# Shows what stays (✓), what goes (✗) and the NuGet caches (•). An SDK's Homebrew cask goes with it. Then remove the old versions, choose from everything, or cancel.
 @example "Clean up every .NET version, keeping the latest of each" { dotnet purge }
 @example "Clean up .NET 11, keeping its latest" { dotnet purge 11 }
 @example "Clean up .NET 10 and .NET 11" { dotnet purge 10 11 }
@@ -425,7 +516,11 @@ export def "dotnet purge" [
         error make --unspanned {msg: "--all needs a version", help: "For example: dotnet purge 11 --all"}
     }
     let installs = (load-installs $versions $sdk $runtime)
-    let versions_rows = (with-spinner "Finding the latest versions" { make-plan $installs $versions $all | to-rows })
+    let versions_rows = (with-spinner "Finding the latest versions" {
+        let casks = if $runtime and not $sdk { [] } else { discover-casks }
+        let rows = if ($installs | is-empty) { [] } else { make-plan $installs $versions $all | to-rows | attach-casks $casks }
+        $rows | append (stale-cask-rows $casks $versions) | sort-by {|r| 0 - ($r.major | into int) }
+    })
     let caches = if $yes or $sdk or $runtime or ($versions | is-not-empty) { [] } else { cache-rows }
     let rows = ($versions_rows | append $caches)
     if ($rows | is-empty) {
