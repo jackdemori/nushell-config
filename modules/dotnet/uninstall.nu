@@ -272,14 +272,14 @@ def show-rows [rows: list] {
     print --stderr ($table | table --index false)
 }
 
-# The rows to remove, as picked in an arrow-key menu: every ✗ at once, or any row from a checklist.
+# The rows to remove, as picked in an arrow-key menu: the old versions at once, or any row from a checklist.
 # Empty when cancelled.
 def pick-rows [rows: list, verb: string] {
     if not ((is-terminal --stdin) and (is-terminal --stderr)) {
         error make --unspanned {msg: "Nothing was removed, because there is no terminal to confirm in", help: "Pass --yes to skip the confirmation."}
     }
     let removable = ($rows | where action == "remove")
-    let all = if ($rows | length) == 1 { "" } else { " all ✗" }
+    let all = if ($rows | length) == 1 { "" } else if ($rows | any {|r| $r.action == "keep" }) { " old versions" } else { " all" }
     let go = $"($verb)($all) and free ($removable.size | append 0B | math sum)"
     let choose = $"Choose what to ($verb | str lowercase)"
     let options = (
@@ -407,7 +407,7 @@ def "nu-complete purge version" [] {
 
 # Clean up installed .NET versions, keeping the latest SDK, runtime and packs of each.
 #
-# Shows what stays (✓), what goes (✗) and the NuGet caches (•). Then remove every ✗, choose from everything, or cancel.
+# Shows what stays (✓), what goes (✗) and the NuGet caches (•). Then remove the old versions, choose from everything, or cancel.
 @example "Clean up every .NET version, keeping the latest of each" { dotnet purge }
 @example "Clean up .NET 11, keeping its latest" { dotnet purge 11 }
 @example "Clean up .NET 10 and .NET 11" { dotnet purge 10 11 }
